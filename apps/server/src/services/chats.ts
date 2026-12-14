@@ -137,7 +137,7 @@ export function createChatService(db: Database) {
           if (conflicting)
             throw createConflictError('Message already belongs to another chat')
 
-          await tx.insert(schema.messages)
+          const written = await tx.insert(schema.messages)
             .values(payload.messages.map(message => ({
               id: message.id,
               chatId,
@@ -157,7 +157,17 @@ export function createChatService(db: Database) {
                 content: sql`excluded.content`,
                 updatedAt: sql`excluded.updated_at`,
               },
+              // NOTICE: The SELECT above rejects conflicts that already exist cheaply, without row locks or a large
+              // statement. It can race a concurrent sync of another chat, so this WHERE is the authority: ON CONFLICT
+              // DO UPDATE locks the conflicting row and evaluates it on the latest committed version, so a row of
+              // another chat inserted during the sync is skipped, not returned, and fails the count check below.
+              // https://www.postgresql.org/docs/16/sql-insert.html#SQL-ON-CONFLICT
+              setWhere: eq(schema.messages.chatId, chatId),
             })
+            .returning({ id: schema.messages.id })
+
+          if (written.length !== payload.messages.length)
+            throw createConflictError('Message already belongs to another chat')
         }
 
         return { chatId }
